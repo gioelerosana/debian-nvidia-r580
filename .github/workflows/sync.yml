@@ -1,0 +1,37 @@
+name: Sync NVIDIA R580 APT Repo
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Controlla aggiornamenti R580 / Container Toolkit ogni lunedi' alle 06:00 UTC
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-utils dpkg-dev gnupg curl
+
+      - name: Import GPG signing key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          mkdir -p "$HOME/.local/share/debian-nvidia-r580/gnupg"
+          chmod 700 "$HOME/.local/share/debian-nvidia-r580/gnupg"
+          printf '%s' "$APT_GPG_PRIVATE_KEY" | GNUPGHOME="$HOME/.local/share/debian-nvidia-r580/gnupg" gpg --batch --import
+
+      - name: Sync and publish APT repo
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 sync-repo.py --publish --workers 4

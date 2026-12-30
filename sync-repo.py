@@ -1026,6 +1026,7 @@ def publish_github_release(
 
 
 def main() -> int:
+    os.umask(0o022)
     ap = argparse.ArgumentParser(description="Build, verify, sign, and publish personal Debian 13 NVIDIA R580 APT repo.")
     ap.add_argument("--driver-version", help="Pin specific R580 version (default: latest 580.*)")
     ap.add_argument("--publish", action="store_true", help="Publish built repo to GitHub Releases")

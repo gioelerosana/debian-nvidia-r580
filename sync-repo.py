@@ -1035,6 +1035,11 @@ def main() -> int:
     ap.add_argument("--gpg-key", default=os.environ.get("APT_GPG_KEY"), help="GPG key fingerprint/ID to sign with")
     ap.add_argument("--workers", type=int, default=4, help="Parallel download/upload workers")
     ap.add_argument("--check-only", action="store_true", help="Only resolve and report upstream versions/counts")
+    ap.add_argument(
+        "--skip-if-unchanged",
+        action="store_true",
+        help="Skip download/build/publish when the live release manifest.json already matches upstream",
+    )
     args = ap.parse_args()
 
     log(">> Verifica firme GPG e download indici upstream NVIDIA...")
@@ -1090,6 +1095,39 @@ def main() -> int:
             if base == NVIDIA_BASE and e["Version"] != driver_ver and not e["Package"].startswith(("cuda-", "libcu", "libnpp", "libnv", "nsight-", "gds-")):
                 log(f"   [companion] {e['Package']}:{e['Architecture']} = {e['Version']}")
         return 0
+
+    desired_packages = [
+        {
+            "package": e["Package"],
+            "architecture": e["Architecture"],
+            "version": e["Version"],
+            "filename": sanitize_filename(Path(e["Filename"].lstrip("./")).name),
+            "sha256": e["SHA256"],
+            "size": int(e.get("Size", "0")),
+        }
+        for _, e in sorted(all_upstream, key=lambda x: (x[1]["Package"], x[1]["Architecture"]))
+    ]
+
+    if args.skip_if_unchanged:
+        manifest_url = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/{RELEASE_TAG}/manifest.json"
+        try:
+            req = urllib.request.Request(manifest_url, headers={"User-Agent": "debian-nvidia-r580-sync/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                remote_manifest = json.loads(resp.read().decode("utf-8"))
+            if (
+                remote_manifest.get("driver_version") == driver_ver
+                and remote_manifest.get("cuda_version") == cuda_ver
+                and remote_manifest.get("container_toolkit_version") == ctk_ver
+                and remote_manifest.get("packages") == desired_packages
+            ):
+                log(
+                    f">> Nessun aggiornamento upstream rispetto alla release {RELEASE_TAG} "
+                    f"(driver {driver_ver}, CUDA {cuda_ver}, CTK {ctk_ver}): skip."
+                )
+                return 0
+            log(">> Rilevate differenze rispetto alla release pubblicata: procedo con la sincronizzazione.")
+        except Exception as exc:
+            log(f">> Impossibile confrontare manifest.json remoto ({exc}): procedo con la sincronizzazione completa.")
 
     # Scarica e verifica SHA256 di tutti i .deb upstream in build/cache/
     CACHE_DIR.mkdir(parents=True, exist_ok=True)

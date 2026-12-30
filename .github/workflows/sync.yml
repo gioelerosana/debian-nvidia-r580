@@ -2,6 +2,12 @@ name: Sync NVIDIA R580 APT Repo
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Forza rebuild e ripubblicazione anche se upstream non e' cambiato"
+        required: false
+        type: boolean
+        default: false
   schedule:
     # Controlla aggiornamenti R580 / Container Toolkit ogni lunedi' alle 06:00 UTC
     - cron: "0 6 * * 1"
@@ -9,10 +15,13 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: sync-nvidia-r580
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
-    if: ${{ secrets.APT_GPG_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,16 +31,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y apt-utils dpkg-dev gnupg curl
 
-      - name: Import GPG signing key
+      - name: Import and verify GPG signing key
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "::error::Secret APT_GPG_PRIVATE_KEY mancante. Configuralo in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
           mkdir -p "$HOME/.local/share/debian-nvidia-r580/gnupg"
           chmod 700 "$HOME/.local/share/debian-nvidia-r580/gnupg"
-          printf '%s' "$APT_GPG_PRIVATE_KEY" | GNUPGHOME="$HOME/.local/share/debian-nvidia-r580/gnupg" gpg --batch --import
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | GNUPGHOME="$HOME/.local/share/debian-nvidia-r580/gnupg" gpg --batch --import
+          tmp_sig=$(mktemp)
+          trap 'rm -f "$tmp_sig"' EXIT
+          printf 'gpg-check\n' | GNUPGHOME="$HOME/.local/share/debian-nvidia-r580/gnupg" \
+            gpg --batch --yes --pinentry-mode loopback --passphrase "" --digest-algo SHA256 --clearsign -o "$tmp_sig"
+          gpgv --keyring "$PWD/keys/pubkey.gpg" "$tmp_sig"
 
       - name: Sync and publish APT repo
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_SYNC: ${{ inputs.force || false }}
         run: |
-          python3 sync-repo.py --publish --workers 4
+          args=(--publish --workers 4)
+          if [ "$FORCE_SYNC" != "true" ]; then
+            args+=(--skip-if-unchanged)
+          fi
+          python3 sync-repo.py "${args[@]}"
